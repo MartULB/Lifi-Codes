@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11100f">
+  <title>LiFi · Transmission optique</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='signal.js') }}" defer></script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><canvas id="signal"></canvas></div>
+  <script type="application/json" id="signal-data">{{ signal_demo | tojson }}</script>
+  <main class="shell">
+    <header class="masthead">
+      <a class="brand" href="#" aria-label="LiFi, accueil"><span class="brand-mark" aria-hidden="true">✳</span> LiFi<span class="brand-period" aria-hidden="true">.</span></a>
+      <a id="active-listener" class="active-listener" href="#recevoir" hidden>Écoute en cours <span aria-hidden="true">↙</span></a>
+    </header>
+
+    <section id="home-view" class="screen home">
+      <div class="home-copy">
+        <h1>Transmission<br class="desktop-break"> <span>optique LiFi</span></h1>
+        <p class="home-summary">Partagez des fichiers et des messages par impulsions lumineuses.</p>
+        <div class="choices">
+          <a class="choice choice-send" id="send-choice" href="#envoyer">
+            <span><strong>Envoyer</strong><small>Fichier ou message</small></span>
+            <span class="choice-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="choice choice-receive" id="receive-choice" href="#recevoir">
+            <span><strong>Recevoir</strong><small>Ouvrir l’écoute</small></span>
+            <span class="choice-arrow" aria-hidden="true">↙</span>
+          </a>
+        </div>
+      </div>
+
+    </section>
+
+    <section id="send-view" class="screen workflow" hidden>
+      <a class="back" href="#"><span aria-hidden="true">←</span> Accueil</a>
+      <h1 id="send-title" tabindex="-1">Envoyer<span>.</span></h1>
+      <form id="send-form" data-max-size="{{ max_file_size }}" action="{{ url_for('send') }}" method="post" enctype="multipart/form-data" aria-labelledby="send-title">
+        <div class="field">
+          <label for="tx-port">Port USB de l’émetteur</label>
+          <select id="tx-port" name="port" required><option value="">Sélectionner un port</option></select>
+        </div>
+        <div class="field">
+          <label for="message">Message</label>
+          <textarea id="message" name="message" rows="3" placeholder="Écrire un message…" aria-describedby="send-error"></textarea>
+        </div>
+        <div class="attachment">
+          <div class="picker">
+            <input id="file" name="file" type="file" aria-describedby="file-limit file-name send-error">
+            <label for="file"><span aria-hidden="true">＋</span> Joindre un fichier</label>
+          </div>
+          <span id="file-limit" class="hint">Environ 4 Mio max.</span>
+          <span id="file-name" class="file-name" hidden></span>
+          <button type="button" id="remove-file" class="secondary" hidden>Retirer</button>
+        </div>
+        <div class="field repeat-settings">
+          <label for="repeat">Envois par trame</label>
+          <input id="repeat" type="number" name="repeat" min="1" max="{{ max_send_repeats }}" step="1" value="1" required aria-describedby="repeat-help">
+          <p id="repeat-help" class="hint">De 1 à {{ max_send_repeats }}. Gardez 1 si la liaison est stable. Les répétitions rallongent le transfert.</p>
+        </div>
+        <p class="form-error" id="send-error" role="status"></p>
+        <button class="primary transmit" id="send" type="submit" disabled>Envoyer <span aria-hidden="true">↗</span></button>
+      </form>
+      <progress id="progress" aria-label="Progression de l’émission" hidden></progress>
+      <p class="status" id="tx-status" role="status">Prêt à envoyer.</p>
+    </section>
+
+    <section id="receive-view" class="screen workflow" hidden>
+      <a class="back" href="#"><span aria-hidden="true">←</span> Accueil</a>
+      <h1 id="receive-title" tabindex="-1">Recevoir<span>.</span></h1>
+      <form id="receive-form" action="{{ url_for('start_receive') }}" method="post" aria-labelledby="receive-title">
+        <div class="field">
+          <label for="rx-port">Port USB du récepteur</label>
+          <select id="rx-port" name="port" required><option value="">Sélectionner un port</option></select>
+        </div>
+        <div class="buttons">
+          <button id="receive" class="primary" type="submit" disabled>Lancer l’écoute <span aria-hidden="true">↙</span></button>
+          <button id="stop" type="button" class="secondary" disabled>Arrêter</button>
+        </div>
+      </form>
+      <p class="status" id="rx-status" role="status">Écoute arrêtée.</p>
+      <div class="received">
+        <div class="received-heading">
+          <h2>Dernier fichier reçu</h2>
+          <button type="button" class="folder-button" id="open-folder">Ouvrir le dossier <span aria-hidden="true">↗</span></button>
+        </div>
+        <p class="hint" id="received-empty">Aucun fichier reçu pour le moment.</p>
+        <div id="received" hidden>
+          <a id="download"></a>
+          <span id="received-size"></span>
+        </div>
+      </div>
+    </section>
+
+    <footer class="usb" id="usb">
+      <div>
+        <div class="usb-info">
+          <span class="dot" aria-hidden="true"></span>
+          <p id="usb-status" role="status">Recherche des cartes USB…</p>
+        </div>
+        <small><strong>Groupe 1</strong> · COLLARD Martin · MVONDO Anthony · BOUAICHI Jihane · BEN SAID Abdellah · DRYL Pawet · KHARDIKOV Oleksandr</small>
+      </div>
+      <button type="button" id="scan" class="scan" disabled><span aria-hidden="true">↻</span> Relancer la détection</button>
+      <p id="notice" class="notice" role="status"></p>
+    </footer>
+  </main>
+</body>
+</html>
