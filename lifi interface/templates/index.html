@@ -1,3 +1,16 @@
+{% macro transfer_panel(role, title, initial) -%}
+      <section id="{{ role }}-transfer" class="optical-transfer" aria-label="{{ title }}" data-phase="idle">
+        <p class="status optical-status" id="{{ role }}-status" role="status" tabindex="-1">{{ initial }}</p>
+        <p id="{{ role }}-time" class="optical-time" hidden></p>
+        <p id="{{ role }}-measurement" class="hint optical-measurement" hidden></p>
+        <div class="optical-meta">
+          <button type="button" class="optical-open" data-spectrum-role="{{ role }}" aria-haspopup="dialog">Signal en plein écran <span aria-hidden="true">↗</span></button>
+        </div>
+        {% if role == "tx" %}
+        <progress id="progress" class="optical-progress" aria-label="Octets de données émis" hidden></progress>
+        {% endif %}
+      </section>
+{%- endmacro %}
 <!doctype html>
 <html lang="fr">
 <head>
@@ -8,6 +21,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
   <script src="{{ url_for('static', filename='signal.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='spectrum.js') }}" defer></script>
 </head>
 <body>
   <div class="ambient" aria-hidden="true"><canvas id="signal"></canvas></div>
@@ -39,6 +53,7 @@
     <section id="send-view" class="screen workflow" hidden>
       <a class="back" href="#"><span aria-hidden="true">←</span> Accueil</a>
       <h1 id="send-title" tabindex="-1">Envoyer<span>.</span></h1>
+      {{ transfer_panel("tx", "État de l’émission", "Prêt à envoyer.") }}
       <form id="send-form" data-max-size="{{ max_file_size }}" action="{{ url_for('send') }}" method="post" enctype="multipart/form-data" aria-labelledby="send-title">
         <div class="field">
           <label for="tx-port">Port USB de l’émetteur</label>
@@ -65,13 +80,12 @@
         <p class="form-error" id="send-error" role="status"></p>
         <button class="primary transmit" id="send" type="submit" disabled>Envoyer <span aria-hidden="true">↗</span></button>
       </form>
-      <progress id="progress" aria-label="Progression de l’émission" hidden></progress>
-      <p class="status" id="tx-status" role="status">Prêt à envoyer.</p>
     </section>
 
     <section id="receive-view" class="screen workflow" hidden>
       <a class="back" href="#"><span aria-hidden="true">←</span> Accueil</a>
       <h1 id="receive-title" tabindex="-1">Recevoir<span>.</span></h1>
+      {{ transfer_panel("rx", "État de la réception", "Écoute arrêtée.") }}
       <form id="receive-form" action="{{ url_for('start_receive') }}" method="post" aria-labelledby="receive-title">
         <div class="field">
           <label for="rx-port">Port USB du récepteur</label>
@@ -82,7 +96,6 @@
           <button id="stop" type="button" class="secondary" disabled>Arrêter</button>
         </div>
       </form>
-      <p class="status" id="rx-status" role="status">Écoute arrêtée.</p>
       <div class="received">
         <div class="received-heading">
           <h2>Dernier fichier reçu</h2>
@@ -108,5 +121,41 @@
       <p id="notice" class="notice" role="status"></p>
     </footer>
   </main>
+
+  <dialog id="spectrum" class="spectrum" aria-labelledby="spectrum-title">
+    <header class="spectrum-header">
+      <h1 id="spectrum-title">Transmission LiFi</h1>
+      <form method="dialog">
+        <button class="spectrum-button" autofocus>Retour <span aria-hidden="true">↗</span></button>
+      </form>
+    </header>
+    <div class="spectrum-status">
+      <div>
+        <p id="spectrum-status" role="status"></p>
+        <p id="spectrum-measurement"></p>
+        <progress id="spectrum-progress" class="spectrum-progress" aria-label="Octets de données émis" hidden></progress>
+      </div>
+      <div class="spectrum-time" id="spectrum-time" hidden>
+        <p id="spectrum-time-label"></p>
+        <strong id="spectrum-time-value"></strong>
+      </div>
+    </div>
+    <figure class="spectrum-figure">
+      <div class="spectrum-stage">
+        <canvas id="spectrum-canvas" aria-hidden="true"></canvas>
+      </div>
+      <figcaption class="spectrum-controls">
+        <div>
+          <p id="spectrum-sample"></p>
+          <p id="spectrum-caption"></p>
+        </div>
+        <div id="spectrum-decoder" class="spectrum-decoder" hidden>
+          <p id="spectrum-decoder-title">Bits reconstruits</p>
+          <div id="spectrum-bits" class="spectrum-bits" role="group" aria-labelledby="spectrum-decoder-title"></div>
+        </div>
+        <button type="button" class="spectrum-button" id="spectrum-pause" hidden>Pause</button>
+      </figcaption>
+    </figure>
+  </dialog>
 </body>
 </html>

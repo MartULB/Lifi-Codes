@@ -79,7 +79,7 @@ def enregistrer(dossier, metadata, chunks, lengths, total):
     return chemin, size, checksum.hexdigest()
 
 
-def recevoir(ser, dossier, stop, status, sauvegarde, silence=10, buffer_kib=DEFAULT_BUFFER_KIB, diagnostic=None):
+def recevoir(ser, dossier, stop, status, sauvegarde, silence=10, buffer_kib=DEFAULT_BUFFER_KIB, diagnostic=None, progress=None, *, on_frame=None):
     metadata = None
     chunks = None
     lengths = bytearray()
@@ -139,6 +139,10 @@ def recevoir(ser, dossier, stop, status, sauvegarde, silence=10, buffer_kib=DEFA
                 if count or metadata != payload:
                     reset(payload)
                     debut = maintenant
+                    if progress is not None:
+                        progress(0)
+                    if on_frame is not None:
+                        on_frame(0, None, None)
                 derniere = maintenant
                 continue
             if chunks is None:
@@ -160,6 +164,10 @@ def recevoir(ser, dossier, stop, status, sauvegarde, silence=10, buffer_kib=DEFA
                     lengths[seq] = len(payload)
                     count += 1
                     highest = max(highest, seq)
+                    if progress is not None:
+                        progress(count)
+                    if on_frame is not None:
+                        on_frame(count, seq, payload[:8])
                 else:
                     duplicates += 1
             elif not payload:

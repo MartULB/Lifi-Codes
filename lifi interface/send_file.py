@@ -21,7 +21,7 @@ def get_file_type_and_ext(filename):
         return 1, ext
     if ext in {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}:
         return 2, ext
-    if ext in {".wav", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".m4a", ".aiff", ".oga"}:
+    if ext in {".wav", ".mp3", ".flac", ".ogg", ".aac", ".m4a", ".aiff", ".oga"}:
         return 3, ext
     return 0, ext
 
@@ -38,7 +38,7 @@ def envoyer_donnees(ser, data, filename, repeat=1, taille=MAX_PAYLOAD, progress=
     envoyer_flux(ser, BytesIO(data), len(data), filename, repeat, taille, progress)
 
 
-def envoyer_flux(ser, source, size, filename, repeat=1, taille=MAX_PAYLOAD, progress=None):
+def envoyer_flux(ser, source, size, filename, repeat=1, taille=MAX_PAYLOAD, progress=None, *, on_frame=None):
     if not 1 <= taille <= MAX_PAYLOAD or repeat < 1:
         raise ValueError("Taille de trame ou nombre de répétitions invalide.")
     if not 0 <= size <= MAX_FRAMES * taille:
@@ -60,8 +60,11 @@ def envoyer_flux(ser, source, size, filename, repeat=1, taille=MAX_PAYLOAD, prog
         if len(chunk) != expected:
             raise OSError("Lecture du fichier interrompue.")
         envoyer_trame(seq, chunk, repeat)
+        sent = offset + len(chunk)
         if progress:
-            progress(offset + len(chunk))
+            progress(sent)
+        if on_frame:
+            on_frame(seq, sent, chunk[:8])
     envoyer_trame((size + taille - 1) // taille + 1, b"", 5)
 
 

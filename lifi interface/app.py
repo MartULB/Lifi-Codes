@@ -41,8 +41,8 @@ LOCAL_URL = f"http://{LOCAL_HOST}:{LOCAL_PORT}/"
 lock = Lock()
 diagnostic_lock = Lock()
 jobs = {
-    "tx": {"active": False, "status": "Prêt à envoyer.", "value": None, "total": 0},
-    "rx": {"active": False, "status": "Écoute arrêtée.", "file": None},
+    "tx": {"active": False, "status": "Prêt à envoyer.", "phase": "idle", "value": None, "total": 0},
+    "rx": {"active": False, "status": "Écoute arrêtée.", "phase": "idle", "frames": 0, "file": None},
 }
 receive_stop = Event()
 detected = {}
@@ -82,6 +82,14 @@ def scan(port):
             probing = None
 
 
+def _sample_bytes(excerpt):
+    if isinstance(excerpt, (bytes, bytearray)):
+        return list(excerpt)
+    if isinstance(excerpt, int):
+        return [excerpt]
+    return []
+
+
 def update(role, **fields):
     with lock:
         jobs[role].update(fields)
@@ -109,14 +117,14 @@ def run_job(role, port, task, cleanup):
     try:
         with open_serial(port, timeout=3 if role == "tx" else 0.25) as connection:
             if role == "rx" and receive_stop.wait(2):
-                update(role, status="Écoute arrêtée.")
+                update(role, status="Écoute arrêtée.", phase="stopped")
                 return
             if role == "tx":
                 time.sleep(2)
             connection.reset_input_buffer()
             task(connection)
     except (OSError, RuntimeError, ValueError) as error:
-        update(role, status=f"{port} · {error}", error=True)
+        update(role, status=f"{port} · {error}", error=True, phase="error", sample=None)
         log_diagnostic(role, port, "job_failed", elapsed_ms=round((time.monotonic() - started) * 1000),
                        error=str(error))
     finally:
@@ -141,11 +149,11 @@ def start_job(role, port, task, cleanup=None, **fields):
             return jsonify(error="Port ou transfert occupé. Réessayez dans un instant."), 409
         if role == "rx":
             receive_stop.clear()
-        jobs[role].update(active=True, port=port, error=False, status=f"Connexion à {port}…", **fields)
+        jobs[role].update(active=True, port=port, error=False, status=f"Connexion à {port}…", phase="connecting", **fields)
         try:
             Thread(target=run_job, args=(role, port, task, cleanup), daemon=True).start()
         except RuntimeError:
-            jobs[role].update(active=False, status="Impossible de démarrer le transfert.", error=True)
+            jobs[role].update(active=False, status="Impossible de démarrer le transfert.", error=True, phase="error")
             return jsonify(error=jobs[role]["status"]), 503
     return jsonify(ok=True), 202
 
@@ -262,7 +270,7 @@ def send():
         source.seek(0)
 
         def task(connection):
-            update("tx", status="Émission en cours…", value=0)
+            update("tx", status="Émission en cours…", phase="sending", value=0)
             frames = (size + taille - 1) // taille
             checksum = hashlib.sha256()
             for block in iter(lambda: source.read(65536), b""):
@@ -271,13 +279,22 @@ def send():
             log_diagnostic("tx", port, "started", bytes=size, repetitions=repeat,
                            frame_payload_bytes=taille, data_frames=frames, sha256=checksum.hexdigest())
             started = time.monotonic()
-            envoyer_flux(connection, source, size, filename, repeat, taille,
-                         progress=lambda sent: update("tx", value=sent))
-            log_diagnostic("tx", port, "emitted", bytes=size, repetitions=repeat,
-                           data_frames=frames, elapsed_ms=round((time.monotonic() - started) * 1000))
-            update("tx", status=f"Émission terminée · {size:,} octets.".replace(",", " "))
+            def frame_sent(sequence, sent, excerpt):
+                sample_bytes = _sample_bytes(excerpt)
+                fields = {"value": sent, "elapsed_seconds": time.monotonic() - started,
+                          "sample": {"sequence": sequence, "byte": sample_bytes[0] if sample_bytes else 0,
+                                     "bytes": sample_bytes}}
+                if sent == size:
+                    fields.update(phase="finishing", status="Envoi de la fin de transmission…")
+                update("tx", **fields)
 
-        response = start_job("tx", port, task, source.close, value=None, total=size)
+            envoyer_flux(connection, source, size, filename, repeat, taille, on_frame=frame_sent)
+            duration = time.monotonic() - started
+            log_diagnostic("tx", port, "emitted", bytes=size, repetitions=repeat,
+                           data_frames=frames, elapsed_ms=round(duration * 1000))
+            update("tx", phase="emitted", status="Émission terminée.", sample=None, elapsed_seconds=duration)
+
+        response = start_job("tx", port, task, source.close, value=None, total=size, frame_bytes=taille, sample=None, elapsed_seconds=None)
         accepted = response[1] == 202
         return response
     except OSError:
@@ -298,44 +315,62 @@ def start_receive():
 
     port = request.form.get("port")
 
+    reception_started = None
+
     def saved(path, size, sha256):
-        update("rx", status="Fichier reçu. Écoute active.", error=False, file={
+        duration = None if reception_started is None else time.monotonic() - reception_started
+        update("rx", status="Fichier reçu et enregistré. Écoute active.", phase="saved", error=False,
+               sample=None, elapsed_seconds=duration, file={
             "name": path.name,
             "path": path.relative_to(DOSSIER_RECEPTION).as_posix(),
             "size": size,
             "sha256": sha256,
         })
 
+    def receiving(frames, sequence, excerpt):
+        nonlocal reception_started
+        if frames == 0:
+            reception_started = time.monotonic()
+        sample_bytes = _sample_bytes(excerpt)
+        sample = ({"sequence": sequence, "byte": sample_bytes[0], "bytes": sample_bytes}
+                  if sequence is not None and sample_bytes else None)
+        with lock:
+            if not jobs["rx"]["stopping"]:
+                jobs["rx"].update(phase="receiving", frames=frames, error=False, sample=sample,
+                                  status="Réception en cours…")
+
     def task(connection):
-        update("rx", status="Écoute active. En attente d’une transmission…")
+        with lock:
+            if not jobs["rx"]["stopping"]:
+                jobs["rx"].update(phase="waiting", status="Écoute active. En attente d’une transmission…")
         log_diagnostic("rx", port, "listening", timeout_seconds=silence)
         try:
             recevoir(
                 connection, DOSSIER_RECEPTION, receive_stop,
-                lambda message: update("rx", status=message + " Écoute active.", error=True),
+                lambda message: update("rx", status=message + " Écoute active.", error=True, phase="error", sample=None),
                 saved, silence, buffer_kib,
                 diagnostic=lambda event, **fields: log_diagnostic("rx", port, event, **fields),
+                on_frame=receiving,
             )
         finally:
             log_diagnostic("rx", port, "listening_ended")
-        update("rx", status="Écoute arrêtée.", error=False)
+        update("rx", status="Écoute arrêtée.", error=False, phase="stopped")
 
-    return start_job("rx", port, task, stopping=False)
+    return start_job("rx", port, task, stopping=False, frames=0, sample=None, elapsed_seconds=None)
 
 
 @app.post("/api/receive/stop")
 def stop_receiving():
     with lock:
         if jobs["rx"]["active"]:
-            jobs["rx"].update(status="Arrêt de l’écoute…", stopping=True, error=False)
+            jobs["rx"].update(status="Arrêt de l’écoute…", stopping=True, error=False, phase="stopping", sample=None)
             receive_stop.set()
     return jsonify(ok=True)
 
 
 @app.get("/received/<path:filename>")
 def received(filename):
-    mimetype = "audio/ogg" if Path(filename).suffix.lower() == ".opus" else None
-    response = send_from_directory(DOSSIER_RECEPTION, filename, as_attachment=True, mimetype=mimetype)
+    response = send_from_directory(DOSSIER_RECEPTION, filename, as_attachment=True)
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 

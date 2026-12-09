@@ -2,6 +2,8 @@ const find = (id) => document.getElementById(id);
 const ports = { tx: find("tx-port"), rx: find("rx-port") };
 const notice = find("notice");
 const progress = find("progress");
+const panels = Object.fromEntries(["tx", "rx"].map(role => [role, find(role + "-transfer")]));
+const number = new Intl.NumberFormat("fr");
 const fileInput = find("file");
 const messageInput = find("message");
 const removeFile = find("remove-file");
@@ -18,9 +20,17 @@ let currentView;
 let state;
 let pending = false;
 let version = 0;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-function setText(element, text) {
-  if (element.textContent !== text) element.textContent = text;
+function setText(element, text, animateChange = false) {
+  if (element.textContent === text) return;
+  element.textContent = text;
+  if (animateChange && !reducedMotion.matches && element.animate && !element.closest("[hidden]")) {
+    element.animate(
+      [{ opacity: 0.45, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+      { duration: 240, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }
+    );
+  }
 }
 
 function showView(focus = false) {
@@ -30,6 +40,7 @@ function showView(focus = false) {
   for (const view of Object.values(views)) view.section.hidden = view !== next;
   currentView = next;
   document.title = next.title;
+  syncTransferScene();
   if (focus) {
     const target = next.choice ? next.section.querySelector("h1") : previous?.choice;
     target?.focus();
@@ -89,16 +100,8 @@ function render(next) {
   find("usb").dataset.state = state.scanning ? "scanning" : state.ports.length ? "connected" : "idle";
   find("active-listener").hidden = !state.rx.active || state.rx.stopping;
 
-  for (const role of Object.keys(ports)) {
-    const status = find(role + "-status");
-    setText(status, state[role].status);
-    status.classList.toggle("error", Boolean(state[role].error));
-  }
-
-  progress.hidden = !state.tx.active;
-  progress.max = state.tx.total || 1;
-  if (state.tx.value === null || !state.tx.total) progress.removeAttribute("value");
-  else progress.value = state.tx.value;
+  renderTransferPanels();
+  syncTransferScene();
 
   const file = state.rx.file;
   find("received").hidden = !file;
@@ -111,6 +114,93 @@ function render(next) {
   }
 }
 
+function syncTransferScene() {
+  const role = Object.keys(panels).find(key => currentView?.section.contains(panels[key]));
+  const active = Boolean(role && state?.[role].active);
+  const changed = document.body.classList.contains("transfer-active") !== active;
+  document.body.classList.toggle("transfer-active", active);
+  if (changed) document.dispatchEvent(new Event("lifi-scene-change"));
+}
+
+function formatDuration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes ? minutes + " min " + String(rest).padStart(2, "0") + " s" : rest + " s";
+}
+
+function transferTime(role, job) {
+  if (job.phase === "emitted" || job.phase === "saved") {
+    if (!Number.isFinite(job.elapsed_seconds)) return null;
+    const label = role === "tx" ? "Durée d’émission" : "Durée de réception";
+    const seconds = Math.round(job.elapsed_seconds);
+    return { label, value: seconds ? formatDuration(seconds) : "< 1 s" };
+  }
+  if (role !== "tx" || job.phase !== "sending" || !job.value || !(job.elapsed_seconds >= 3)) return null;
+  const remaining = (job.total - job.value) * job.elapsed_seconds / job.value;
+  const seconds = Math.ceil(remaining / 5) * 5;
+  return { label: "Temps restant estimé", value: remaining < 5 ? "< 5 s" : "≈ " + formatDuration(seconds) };
+}
+
+function renderTransferPanels() {
+  const { tx, rx } = state;
+  for (const role of Object.keys(panels)) {
+    const job = state[role];
+    const panel = panels[role];
+    panel.dataset.phase = role === "rx" && job.stopping && job.active ? "stopping" : job.phase;
+    const status = find(role + "-status");
+    setText(status, job.status, Boolean(job.active));
+    status.classList.toggle("error", Boolean(job.error));
+    const time = transferTime(role, job);
+    const clock = find(role + "-time");
+    clock.hidden = !time;
+    clock.dataset.label = time?.label ?? "";
+    clock.dataset.value = time?.value ?? "";
+    setText(clock, time ? time.label + " · " + time.value : "");
+  }
+
+  const txKnown = Number.isFinite(tx.value);
+  const bytes = txKnown ? tx.value : 0;
+  progress.hidden = !tx.active || !tx.total;
+  progress.max = tx.total || 1;
+  if (txKnown) progress.value = bytes;
+  else progress.removeAttribute("value");
+
+  const txNote = find("tx-measurement");
+  const frames = tx.frame_bytes ? Math.ceil(bytes / tx.frame_bytes) : 0;
+  const totalFrames = tx.frame_bytes ? Math.ceil(tx.total / tx.frame_bytes) : 0;
+  txNote.hidden = !txKnown;
+  const frameLabel = frames > 1 ? "trames de données émises" : "trame de données émise";
+  setText(txNote, number.format(frames) + " / " + number.format(totalFrames) + " " + frameLabel +
+    (tx.phase === "emitted" ? " · Vérifiez le fichier dans Recevoir." : ""));
+
+  const rxNote = find("rx-measurement");
+  const receiving = panels.rx.dataset.phase === "receiving";
+  const saved = panels.rx.dataset.phase === "saved";
+  rxNote.hidden = !receiving && !saved;
+  setText(rxNote, number.format(rx.frames) + (rx.frames > 1 ? " trames uniques reçues" : " trame unique reçue") +
+    (saved && rx.file ? " · " + number.format(rx.file.size) + " octets enregistrés" : ""));
+  document.dispatchEvent(new CustomEvent("lifi-transfer-status", {
+    detail: { tx: tx.sample, rx: rx.sample },
+  }));
+}
+
+function markControllerUnavailable() {
+  setText(find("usb-status"), "Contrôleur local indisponible.");
+  find("usb").dataset.state = "idle";
+  if (!state) return;
+  for (const role of Object.keys(panels)) {
+    if (!state[role].active) continue;
+    panels[role].dataset.phase = "offline";
+    const status = find(role + "-status");
+    setText(status, "Connexion au contrôleur perdue. Reconnexion…");
+    status.classList.add("error");
+    find(role + "-measurement").hidden = true;
+    find(role + "-time").hidden = true;
+  }
+  progress.hidden = true;
+  document.dispatchEvent(new Event("lifi-transfer-status"));
+}
+
 async function refresh() {
   const current = version;
   const response = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(5000) });
@@ -119,7 +209,7 @@ async function refresh() {
   if (current === version) render(data);
 }
 
-async function act(path, body) {
+async function act(path, body, role) {
   if (pending) return;
   pending = true;
   version += 1;
@@ -131,8 +221,16 @@ async function act(path, body) {
       const { error } = await response.json().catch(() => ({}));
       setText(notice, error || "La commande a échoué.");
     }
+    if (response.ok && role === "tx" && currentView?.section.contains(panels.tx)) {
+      document.dispatchEvent(new Event("lifi-send-accepted"));
+    }
     await refresh();
+    if (response.ok && role && currentView?.section.contains(panels[role])) {
+      if (state[role].active && !find("spectrum").open) find(role + "-status").focus({ preventScroll: true });
+      panels[role].scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
   } catch {
+    markControllerUnavailable();
     setText(notice, "Connexion au contrôleur indisponible.");
   } finally {
     pending = false;
@@ -145,8 +243,7 @@ async function poll() {
     try {
       await refresh();
     } catch {
-      setText(find("usb-status"), "Contrôleur local indisponible.");
-      find("usb").dataset.state = "idle";
+      markControllerUnavailable();
     }
   }
   setTimeout(poll, 1000);
@@ -193,11 +290,11 @@ find("send-form").addEventListener("submit", (event) => {
   }
   const formData = new FormData(event.currentTarget);
   formData.set("repeat", String(repeatCount.valueAsNumber));
-  act(event.currentTarget.action, formData);
+  act(event.currentTarget.action, formData, "tx");
 });
 find("receive-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  act(event.currentTarget.action, new FormData(event.currentTarget));
+  act(event.currentTarget.action, new FormData(event.currentTarget), "rx");
 });
 find("stop").addEventListener("click", () => act("/api/receive/stop"));
 find("open-folder").addEventListener("click", () => act("/api/receive/folder"));
@@ -205,7 +302,7 @@ find("scan").addEventListener("click", () => act("/api/scan"));
 window.addEventListener("hashchange", () => showView(true));
 document.addEventListener("keydown", (event) => {
   if (
-    event.key === "Escape" && currentView?.choice && !event.defaultPrevented &&
+    event.key === "Escape" && !find("spectrum").open && currentView?.choice && !event.defaultPrevented &&
     !event.isComposing && !(event.target instanceof HTMLSelectElement)
   ) {
     location.hash = "";

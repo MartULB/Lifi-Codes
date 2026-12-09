@@ -210,7 +210,7 @@ if (pencil) {
     waveform(halfIndex);
 
     const cells = [
-      [[2, "EXTRAIT JPEG", colors.white], [4, "USB  " + hex(demo.tx_usb.slice(0, 3)), colors.soft], [5, "DATA " + payloadWindow, colors.signal]],
+      [[2, "DÉMO / JPEG", colors.white], [4, "USB  " + hex(demo.tx_usb.slice(0, 3)), colors.soft], [5, "DATA " + payloadWindow, colors.signal]],
       [[2, "PRE  " + hex(demo.optical.slice(0, 4)), colors.soft], [4, "SYNC " + hex(demo.optical.slice(4, 6)), colors.soft], [5, "CRC  " + hex(demo.crc), colors.signal]],
       [[2, "GPIO1 / 32 kbit/s", colors.soft], [4, "MANCHESTER", colors.soft], [5, run, colors.signal]],
       [[2, "BPW46", colors.receive], [4, "AMP + COMPARATEUR", colors.soft], [5, "GPIO0 " + run, colors.receive]],
@@ -225,6 +225,7 @@ if (pencil) {
     pencil.clearRect(0, 0, viewport.width, viewport.height);
     backdrop();
     circuit();
+    if (!signal.dataset.ready) signal.dataset.ready = "true";
   }
 
   function animate(now) {
@@ -242,7 +243,10 @@ if (pencil) {
     if (document.hidden) return;
     if (motionPreference.matches) time = 3.5;
     draw();
-    if (!motionPreference.matches) animation = requestAnimationFrame(animate);
+    const spectrumOpen = document.getElementById("spectrum")?.open;
+    if (!motionPreference.matches && !document.body.classList.contains("transfer-active") && !spectrumOpen) {
+      animation = requestAnimationFrame(animate);
+    }
   }
 
   new ResizeObserver(([entry]) => {
@@ -271,4 +275,5 @@ if (pencil) {
 
   motionPreference.addEventListener("change", updateMotion);
   document.addEventListener("visibilitychange", updateMotion);
+  document.addEventListener("lifi-scene-change", updateMotion);
 }
